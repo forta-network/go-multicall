@@ -8,7 +8,7 @@ import (
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/forta-network/go-multicall/contracts/contract_multicall"
+	"github.com/xiangxn/go-multicall/contracts/contract_multicall"
 )
 
 // DefaultAddress is the same for all chains (Multicall3).
@@ -69,6 +69,9 @@ func (caller *Caller) Call(opts *bind.CallOpts, calls ...*Call) ([]*Call, error)
 	for i, result := range results {
 		call := calls[i] // index always matches
 		call.Failed = !result.Success
+		if call.Failed {
+			continue
+		}
 		if err := call.Unpack(result.ReturnData); err != nil {
 			return calls, fmt.Errorf("failed to unpack call outputs at index [%d]: %v", i, err)
 		}
