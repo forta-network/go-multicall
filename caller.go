@@ -3,12 +3,13 @@ package multicall
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
+	"github.com/0xcary/go-multicall/contracts/contract_multicall"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
-	"github.com/forta-network/go-multicall/contracts/contract_multicall"
 )
 
 // DefaultAddress is the same for all chains (Multicall3).
@@ -23,7 +24,7 @@ type Caller struct {
 // New creates a new caller.
 func New(client bind.ContractCaller, multicallAddr ...string) (*Caller, error) {
 	addr := DefaultAddress
-	if multicallAddr != nil {
+	if len(multicallAddr) > 0 {
 		addr = multicallAddr[0]
 	}
 	contract, err := contract_multicall.NewMulticallCaller(common.HexToAddress(addr), client)
@@ -47,6 +48,19 @@ func Dial(ctx context.Context, rawUrl string, multicallAddr ...string) (*Caller,
 
 // Call makes multicalls.
 func (caller *Caller) Call(opts *bind.CallOpts, calls ...*Call) ([]*Call, error) {
+	return caller.calls(opts, calls...)
+}
+
+func (caller *Caller) CallSingle(opts *bind.CallOpts, call *Call) (*Call, error) {
+
+	calls, err := caller.calls(opts, call)
+	if err != nil {
+		return call, fmt.Errorf("CallSingle failed: %v", err)
+	}
+	return calls[0], nil
+}
+
+func (caller *Caller) calls(opts *bind.CallOpts, calls ...*Call) ([]*Call, error) {
 	var multiCalls []contract_multicall.Multicall3Call3
 
 	for i, call := range calls {
@@ -69,7 +83,15 @@ func (caller *Caller) Call(opts *bind.CallOpts, calls ...*Call) ([]*Call, error)
 	for i, result := range results {
 		call := calls[i] // index always matches
 		call.Failed = !result.Success
+		if !result.Success {
+			continue
+		}
 		if err := call.Unpack(result.ReturnData); err != nil {
+			if call.CanFail {
+				call.Failed = true // mark as failed so callers don't need to inspect Outputs
+				log.Println(fmt.Errorf("failed to unpack call outputs at index [%d]: %v", i, err))
+				continue
+			}
 			return calls, fmt.Errorf("failed to unpack call outputs at index [%d]: %v", i, err)
 		}
 	}
@@ -86,9 +108,9 @@ func (caller *Caller) CallChunked(opts *bind.CallOpts, chunkSize int, cooldown t
 			time.Sleep(cooldown)
 		}
 
-		chunk, err := caller.Call(opts, chunk...)
+		chunk, err := caller.calls(opts, chunk...)
 		if err != nil {
-			return calls, fmt.Errorf("call chunk [%d] failed: %v", i, err)
+			return allCalls, fmt.Errorf("call chunk [%d] failed: %v", i, err)
 		}
 		allCalls = append(allCalls, chunk...)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"reflect"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -42,6 +43,7 @@ type Call struct {
 	CallName string
 	Contract *Contract
 	Method   string
+	Extend   any
 	Inputs   []any
 	Outputs  any
 	CanFail  bool
@@ -67,6 +69,22 @@ func (call *Call) Name(name string) *Call {
 	return call
 }
 
+func (call *Call) SetExtend(ext any) *Call {
+	call.Extend = ext
+	return call
+}
+
+func (call *Call) UnpackResult() []interface{} {
+	if call.Outputs == nil {
+		return nil
+	}
+	result, ok := call.Outputs.([]interface{})
+	if !ok {
+		return nil
+	}
+	return result
+}
+
 // AllowFailure sets if the call is allowed to fail. This helps avoiding a revert
 // when one of the calls in the array fails.
 func (call *Call) AllowFailure() *Call {
@@ -76,22 +94,36 @@ func (call *Call) AllowFailure() *Call {
 
 // Unpack unpacks and converts EVM outputs and sets struct fields.
 func (call *Call) Unpack(b []byte) error {
-	t := reflect.ValueOf(call.Outputs)
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	if t.Kind() != reflect.Struct {
-		return errors.New("outputs type is not a struct")
-	}
-
 	out, err := call.Contract.ABI.Unpack(call.Method, b)
 	if err != nil {
 		return fmt.Errorf("failed to unpack '%s' outputs: %v", call.Method, err)
 	}
+	if call.Outputs == nil {
+		call.Outputs = out
+		return nil
+	}
+
+	t := reflect.ValueOf(call.Outputs)
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	if t.Kind() != reflect.Struct {
+		return errors.New("outputs type is not a struct")
+	}
 
 	fieldCount := t.NumField()
+	if fieldCount > len(out) {
+		return fmt.Errorf("struct has %d fields but ABI returned %d values", fieldCount, len(out))
+	}
+	if len(out) > fieldCount {
+		log.Printf("warning: method '%s' returned %d values but struct only has %d fields; extra values ignored", call.Method, len(out), fieldCount)
+	}
 	for i := 0; i < fieldCount; i++ {
 		field := t.Field(i)
+		if !field.CanSet() {
+			return fmt.Errorf("field %d (%s) is not settable (unexported?)", i, t.Type().Field(i).Name)
+		}
 		converted := abi.ConvertType(out[i], field.Interface())
 		field.Set(reflect.ValueOf(converted))
 	}
